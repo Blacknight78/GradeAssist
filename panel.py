@@ -3,11 +3,14 @@ import json
 import math
 import time
 import tkinter as tk
+from tkinter import filedialog, messagebox
 from heapq import nsmallest
+from pathlib import Path
 from survey import Survey, Watch, HOME, measure
-from terrain_view import TerrainView, DOZER_COLOR
+from terrain_view import TerrainView, DOZER_COLOR, TOP, BOTTOM
 from topography import Topography
 from auto_start import PANEL_TITLE
+import live_setup
 
 W=408
 H=546
@@ -111,6 +114,8 @@ class Panel:
         self.text_size=max(size for size in self.text_sizes if size<=preferred)
         self.display_open=False
         self.display_error=False
+        self.live_setup_open=False
+        self.live_game=live_setup.current_game()
         self.follow_dozer=False
         self.terrain_layer=None
         self.topography=Topography()
@@ -253,6 +258,7 @@ class Panel:
             area,k=self.last_game
             if k in self.state.groups[area][1]:
                 self.state.area=area
+                self.terrain.sync()
                 self.select(k)
 
     def toggle_follow(self):
@@ -287,9 +293,39 @@ class Panel:
 
     def display(self):
         self.display_open=not self.display_open
+        self.live_setup_open=False
         if self.fold:
             self.fold=False
             self.place(self.root.winfo_x(),self.root.winfo_y(),self.pixels(H))
+        self.draw()
+
+    def live_setup_view(self):
+        self.live_setup_open=not self.live_setup_open
+        self.draw()
+
+    def choose_game_folder(self):
+        selected=filedialog.askdirectory(parent=self.root,title="Dirt Town game folder",
+                                         initialdir=self.live_game,mustexist=True)
+        if selected:
+            self.live_game=Path(selected)
+            self.draw()
+
+    def configure_live(self,enable):
+        try:
+            live_setup.remember_game(self.live_game)
+            self.terrain.live_game=self.live_game
+            try:
+                live_setup.configure(self.live_game,enable)
+            except PermissionError:
+                live_setup.elevated_setup(self.live_game,enable)
+                self.root.after(1500,self.draw)
+                return
+        except (OSError,ValueError,TypeError,KeyError) as error:
+            messagebox.showerror("Live Terrain",str(error),parent=self.root)
+        else:
+            messagebox.showinfo("Live Terrain",
+                                "Start Dirt Town and use the updated crawler dozer." if enable
+                                else "Live Terrain setup disabled.",parent=self.root)
         self.draw()
 
     def set_text_size(self,size):
@@ -337,14 +373,18 @@ class Panel:
 
     def hover(self,e):
         if not (self.display_open or self.fold) and self.terrain.active:
-            if 182<=e.y*100/self.text_size<=356:
-                self.terrain.inspect(e.x*100/self.text_size)
+            x,y=e.x*100/self.text_size,e.y*100/self.text_size
+            if self.terrain.is_pad:
+                self.terrain.inspect_pad(x,y)
+            elif TOP<=y<=BOTTOM+15:
+                self.terrain.inspect(x)
 
     def wheel(self,e):
         if self.display_open or self.fold:
             return
         if self.terrain.active:
-            self.terrain.inspect(step=1 if e.delta>0 else -1)
+            if not self.terrain.is_pad:
+                self.terrain.inspect(step=1 if e.delta>0 else -1)
             return
         if not self.follow_dozer and 79<=e.y*100/self.text_size<=322:
             self.scale=max(.002,min(180.,self.scale*(1.22 if e.delta>0 else 1/1.22)))
@@ -535,6 +575,9 @@ class Panel:
         if self.fold:
             return
         if self.display_open:
+            if self.live_setup_open:
+                self.draw_live_setup()
+                return
             t(18,73,"Text size",WHITE,19,bold=True)
             for i,size in enumerate(self.text_sizes):
                 label=f"{size}%"+("   (current)" if size==self.text_size else "")
@@ -545,11 +588,13 @@ class Panel:
                 t(18,y,"Size applied. Could not save the setting.",GOLD)
                 y+=28
             self.button(18,y,86,"Back",self.display)
+            self.button(120,y,169,"Live Terrain Setup",self.live_setup_view,GOLD)
             return
         s=self.state
         mode=s.groups[s.area][0]
         t(13,59,f"{(s.site or 'Waiting for site')[:15]}   /   {mode} {s.area}",DIM,13)
-        self.button(208,46,115,"Stick view" if self.terrain.active else "Terrain profile",self.terrain.switch,GOLD)
+        view_label="Pad map" if self.terrain.is_pad else "Terrain profile"
+        self.button(208,46,115,"Stick view" if self.terrain.active else view_label,self.terrain.switch,GOLD)
         self.button(330,46,32,"‹",lambda:self.group(-1))
         self.button(367,46,32,"›",lambda:self.group(1))
         if self.terrain.active:
@@ -592,6 +637,24 @@ class Panel:
         self.button(173,488,108,"Reset filters",self.reset)
         self.button(287,488,111,"Next stick",lambda:self.cycle(1))
         t(13,530,"Panel only   •   Grades run from white to colour",DIM,12)
+
+    def draw_live_setup(self):
+        t=self.text
+        active=(self.live_game/live_setup.MARKER).is_file()
+        t(18,73,"Live Terrain",WHITE,19,bold=True)
+        t(18,113,"Refresh road and pad totals every 3 seconds.",DIM,13)
+        t(18,138,"Requires the updated Grade Assist crawler dozer.",DIM,13)
+        t(18,170,"This installs the optional game-side bridge and",DIM,13)
+        t(18,192,"enables Extended Luau for the game’s scripts.",DIM,13)
+        t(18,224,"Close Dirt Town before changing this setting.",DIM,13)
+        t(18,268,"Game folder",WHITE,14,bold=True)
+        path=str(self.live_game)
+        for i in range(0,min(len(path),104),52):
+            t(18,295+20*(i//52),path[i:i+52],DIM,11)
+        self.button(18,340,141,"Choose folder",self.choose_game_folder)
+        label="Disable Live Terrain" if active else "Enable Live Terrain"
+        self.button(18,392,180,label,lambda:self.configure_live(not active),GOLD)
+        self.button(18,488,86,"Back",self.live_setup_view)
 
     def reset(self):
         self.disabled.clear()
