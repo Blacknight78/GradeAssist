@@ -4,6 +4,7 @@ from ctypes import wintypes as wt
 from pathlib import Path
 import subprocess
 import sys
+from threading import Thread
 import time
 
 kernel = ct.WinDLL("kernel32", use_last_error=True)
@@ -159,6 +160,9 @@ def watch_game(game, pid, game_window):
 
 
 def watch():
+    from loader_update import background_check
+    update_check=None
+    next_update=0.
     while True:
         window = user.FindWindowW(None, "Dirt Town")
         pid = game_pid(window) if window else None
@@ -168,6 +172,11 @@ def watch():
                 watch_game(game, pid, window)
             finally:
                 kernel.CloseHandle(game)
+            next_update=0.
+        if time.monotonic()>=next_update and (update_check is None or not update_check.is_alive()):
+            update_check=Thread(target=background_check,daemon=True)
+            update_check.start()
+            next_update=time.monotonic()+60
         time.sleep(2)
 
 

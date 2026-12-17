@@ -37,6 +37,19 @@ class PanelTests(unittest.TestCase):
         p.reset()
         self.assertFalse(p.excluded(20))
 
+    def test_available_app_update_opens_release_page(self):
+        p=self.p
+        p.app_release="v0.7-preview.4"
+        p.draw()
+        labels=[p.c.itemcget(item,"text") for item in p.c.find_all() if p.c.type(item)=="text"]
+        self.assertIn("Update available",labels)
+        p.press(SimpleNamespace(x=173,y=20))
+        self.assertTrue(p.app_updates_open)
+        with patch("panel.webbrowser.open") as open_page:
+            p.press(SimpleNamespace(x=240,y=189))
+            open_page.assert_called_once_with(
+                "https://github.com/Blacknight78/GradeAssist/releases/tag/v0.7-preview.4")
+
     def test_orbit(self):
         p=self.p
         p.aim(20,False,False)

@@ -2,11 +2,13 @@
 
 Grade Assist is a Windows companion for viewing grade stakes, terrain profiles, and compatible vehicle readings. It reads local Dirt Town data. The in-game vehicle is installed separately from the Dirt Town Workshop.
 
-[Download the Windows preview](https://github.com/Blacknight78/GradeAssist/releases/tag/v0.7-preview.2)
+[Download the Windows preview](https://github.com/Blacknight78/GradeAssist/releases/tag/v0.7-preview.3)
 
 ## Run the Windows build
 
 Extract the full Windows ZIP to a folder you can keep. Double-click **Grade Assist.exe**. The download includes the Python runtime and Tk. Keep the executable beside the bundled files.
+
+Grade Assist checks GitHub when the panel opens. **Update available** opens the app updates page, which shows the installed version and links to the newer release. You can also use **Text → App Updates → Check now**. For a release to appear, publish it with a versioned tag such as `v0.7-preview.4` and attach the matching Windows ZIP, such as `GradeAssist-Windows-x64-0.7-preview.4.zip`. Preview builds see newer previews and stable releases. Stable builds stay on the stable channel.
 
 While Dirt Town has focus, press **F6** to reopen a closed panel and tap **Ctrl** to give the panel mouse focus. The launcher keeps a background watcher for those shortcuts until sign-out. Launching the executable again brings back a closed panel. For windowed mode, move the panel by dragging its title bar.
 
@@ -20,13 +22,15 @@ Both views show estimated cut and fill in cubic metres and how many square metre
 
 For live totals, close Dirt Town. In Grade Assist, open the **Text** menu, choose **Live Terrain Setup**, and click **Enable Live Terrain**. Choose the folder containing `dirttown.exe` if Steam is installed in a different location. Windows may prompt for permission to write to the game folder. This preview supports public Steam build **27366926** and includes veilednet's Dirt Town Mod Loader 4.0.1 and Grade Assist Live Bridge 1.1. Setup enables Extended Luau for the game's scripts.
 
-Install or update **Grade Assist Crawler Dozer** through Dirt Town's Steam Workshop. Start a single-player site, sit in that dozer, and open **Terrain profile** for a road or **Pad map** for a pad. The dozer samples the selected area about every three seconds. The app labels the source **Live**, **Save**, or **Dump**. It returns to saved readings when the live stream stops. An open debug dump takes priority.
+Use **Grade Assist Crawler Dozer v8** from its Workshop listing or the private manual install. Start a single-player site, sit in that dozer, and open **Terrain profile** for a road or **Pad map** for a pad. The dozer samples the selected area about every three seconds. The app labels the source **Live**, **Save**, or **Dump**. It returns to saved readings when the live stream stops. An open debug dump takes priority.
 
 With the game closed, **Disable Live Terrain** removes the files installed by setup and restores its Extended Luau setting. The separate dozer and the saved-terrain features remain available.
 
+**Auto-update** is optional in **Live Terrain Setup**. While Grade Assist's watcher is running, it checks the official loader releases when Dirt Town is closed, up to once every six hours. It installs a newer stable release when the release notes explicitly support the installed game build and SDK API v5, and the download's checksum matches GitHub. It updates only the loader installed by Grade Assist. **Check & install** runs the same check immediately and can ask for Windows permission if the game folder is protected.
+
 ## Build from source on Windows
 
-Use 64-bit Windows with Python 3.14 and Tcl/Tk to reproduce the preview build. For the optional Live Terrain installer, use the tested Dirt Town Mod Loader 4.0.1 player ZIP at `live_test/DirtTownModLoader_4.0.1.zip` and the compiled Grade Assist bridge at `live_bridge/plugin/grade_assist_live.dll`. You can recover both files from `_internal` in the Windows release. Bridge source and its manifest are under `live_bridge`. The bridge builds with the Dirt Town Mod Loader 4.0.1 SDK and the Windows x64 MSVC toolchain. From the source folder:
+Use 64-bit Windows with Python 3.14 and Tcl/Tk to reproduce the preview build. For Live Terrain setup, copy the tested loader player ZIP and compiled bridge from the release's `_internal` folder into `live_test/DirtTownModLoader_4.0.1.zip` and `live_bridge/plugin/grade_assist_live.dll`. The bridge source and manifest are under `live_bridge`. The bridge builds with the Dirt Town Mod Loader 4.0.1 SDK and Windows x64 MSVC. From the source folder:
 
 ```powershell
 py -3.14 -m venv .venv

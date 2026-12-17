@@ -190,11 +190,12 @@ def file_digest(file):
     return digest.hexdigest()
 
 
-def elevated_setup(game,enable):
+def elevated_setup(game,enable,*,update=False):
     launcher=[sys.executable]
     if not getattr(sys,"frozen",False):
         launcher.append(str(ASSETS/"grade_assist.py"))
-    launcher.extend(("--live-setup","enable" if enable else "disable",str(game)))
+    action="update" if update else "enable" if enable else "disable"
+    launcher.extend(("--live-setup",action,str(game)))
     shell=ctypes.WinDLL("shell32",use_last_error=True)
     execute=shell.ShellExecuteW
     execute.argtypes=[wintypes.HWND,wintypes.LPCWSTR,wintypes.LPCWSTR,

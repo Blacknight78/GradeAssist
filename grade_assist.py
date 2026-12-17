@@ -8,6 +8,8 @@ import sys
 from auto_start import claim, watch
 from panel import run_panel
 from live_setup import configure
+from loader_update import report, update_loader
+from zipfile import BadZipFile
 
 
 def main():
@@ -19,15 +21,18 @@ def main():
     args=parser.parse_args()
     if args.live_setup:
         action,folder=args.live_setup
-        if action not in ("enable","disable"):
+        if action not in ("enable","disable","update"):
             parser.error("Unknown Live Terrain action")
         try:
-            configure(Path(folder),action=="enable")
-        except (OSError,ValueError,TypeError,KeyError) as error:
+            if action=="update":
+                text=report(update_loader(Path(folder)))
+            else:
+                configure(Path(folder),action=="enable")
+                text=("Start Dirt Town and use the updated crawler dozer." if action=="enable"
+                      else "Live Terrain setup disabled.")
+        except (OSError,ValueError,TypeError,KeyError,BadZipFile) as error:
             ctypes.windll.user32.MessageBoxW(None,str(error),"Live Terrain",0x10)
             raise SystemExit(1)
-        text=("Start Dirt Town and use the updated crawler dozer." if action=="enable"
-              else "Live Terrain setup disabled.")
         ctypes.windll.user32.MessageBoxW(None,text,"Live Terrain",0x40)
         return
     if args.watch:

@@ -3,14 +3,19 @@ import json
 import math
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox
 from heapq import nsmallest
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from zipfile import BadZipFile
 from survey import Survey, Watch, HOME, measure
 from terrain_view import TerrainView, DOZER_COLOR, TOP, BOTTOM
 from topography import Topography
 from auto_start import PANEL_TITLE
 import live_setup
+import loader_update
+import app_update
 
 W=408
 H=546
@@ -115,7 +120,13 @@ class Panel:
         self.display_open=False
         self.display_error=False
         self.live_setup_open=False
+        self.app_updates_open=False
+        self.app_release=None
+        self.app_check=None
+        self.app_update_status=""
         self.live_game=live_setup.current_game()
+        self.loader_check=None
+        self.network_worker=ThreadPoolExecutor(max_workers=2)
         self.follow_dozer=False
         self.terrain_layer=None
         self.topography=Topography()
@@ -294,6 +305,7 @@ class Panel:
     def display(self):
         self.display_open=not self.display_open
         self.live_setup_open=False
+        self.app_updates_open=False
         if self.fold:
             self.fold=False
             self.place(self.root.winfo_x(),self.root.winfo_y(),self.pixels(H))
@@ -302,6 +314,42 @@ class Panel:
     def live_setup_view(self):
         self.live_setup_open=not self.live_setup_open
         self.draw()
+
+    def show_app_updates(self):
+        self.display_open=True
+        self.app_updates_open=True
+        self.live_setup_open=False
+        if self.fold:
+            self.fold_panel()
+        else:
+            self.draw()
+
+    def check_app_updates(self):
+        if self.app_check is not None:
+            return
+        self.app_update_status="Checking GitHub…"
+        self.app_check=self.network_worker.submit(app_update.check)
+        self.draw()
+
+        def finish():
+            if not self.app_check.done():
+                self.root.after(125,finish)
+                return
+            try:
+                self.app_release=self.app_check.result()
+            except (OSError,ValueError,TypeError,KeyError):
+                self.app_update_status="Could not check GitHub. Try again."
+            else:
+                self.app_update_status=(f"Available {self.app_release.removeprefix('v')}"
+                                        if self.app_release else "You have the newest available build.")
+            finally:
+                self.app_check=None
+                self.draw()
+        self.root.after(125,finish)
+
+    def open_app_release(self):
+        if self.app_release:
+            webbrowser.open(app_update.PAGE+self.app_release)
 
     def choose_game_folder(self):
         selected=filedialog.askdirectory(parent=self.root,title="Dirt Town game folder",
@@ -327,6 +375,42 @@ class Panel:
                                 "Start Dirt Town and use the updated crawler dozer." if enable
                                 else "Live Terrain setup disabled.",parent=self.root)
         self.draw()
+
+    def toggle_loader_updates(self):
+        try:
+            enabled=not loader_update.automatic()
+            loader_update.set_automatic(enabled)
+            if enabled:
+                loader_update.STATUS.unlink(missing_ok=True)
+        except OSError as error:
+            messagebox.showerror("Live Terrain",str(error),parent=self.root)
+        self.draw()
+
+    def check_loader(self):
+        if self.loader_check is not None:
+            return
+        game=self.live_game
+        self.loader_check=self.network_worker.submit(loader_update.update_loader,game)
+        self.draw()
+
+        def finish():
+            if not self.loader_check.done():
+                self.root.after(125,finish)
+                return
+            try:
+                loader_update.report(self.loader_check.result())
+            except PermissionError:
+                try:
+                    live_setup.elevated_setup(game,True,update=True)
+                except (OSError,ValueError) as error:
+                    messagebox.showerror("Live Terrain",str(error),parent=self.root)
+            except (OSError,ValueError,TypeError,KeyError,BadZipFile) as error:
+                message=str(error) if isinstance(error,live_setup.SetupError) else "Loader check unavailable. Try again."
+                loader_update.report(message)
+            finally:
+                self.loader_check=None
+                self.draw()
+        self.root.after(125,finish)
 
     def set_text_size(self,size):
         self.text_size=size
@@ -568,13 +652,19 @@ class Panel:
         status="PREVIEW" if self.preview else self.watch.branch or "LOG READER"
         if self.watch.closed and not self.preview:
             status="LAST SESSION"
-        t(124,20,status,GOLD,11,bold=True)
+        if self.app_release:
+            self.button(124,7,103,"Update available",self.show_app_updates,GOLD)
+        else:
+            t(124,20,status,GOLD,11,bold=True)
         self.button(234,7,93,f"Text {self.text_size}%",self.display)
         self.button(334,7,30,"+" if self.fold else "−",self.fold_panel)
         self.button(369,7,30,"×",self.root.destroy)
         if self.fold:
             return
         if self.display_open:
+            if self.app_updates_open:
+                self.draw_app_updates()
+                return
             if self.live_setup_open:
                 self.draw_live_setup()
                 return
@@ -589,6 +679,7 @@ class Panel:
                 y+=28
             self.button(18,y,86,"Back",self.display)
             self.button(120,y,169,"Live Terrain Setup",self.live_setup_view,GOLD)
+            self.button(18,y+40,169,"App Updates",self.show_app_updates)
             return
         s=self.state
         mode=s.groups[s.area][0]
@@ -638,6 +729,20 @@ class Panel:
         self.button(287,488,111,"Next stick",lambda:self.cycle(1))
         t(13,530,"Panel only   •   Grades run from white to colour",DIM,12)
 
+    def draw_app_updates(self):
+        self.text(18,73,"App Updates",WHITE,19,bold=True)
+        self.text(18,114,f"Installed {app_update.VERSION}",DIM,13)
+        self.text(18,146,self.app_update_status or "Check for a newer Windows build.",DIM,13)
+        if self.app_check is None:
+            self.button(18,176,145,"Check now",self.check_app_updates)
+        if self.app_release:
+            self.button(183,176,173,"Open GitHub release",self.open_app_release,GOLD)
+        self.button(18,500,86,"Back",self.close_app_updates)
+
+    def close_app_updates(self):
+        self.app_updates_open=False
+        self.draw()
+
     def draw_live_setup(self):
         t=self.text
         active=(self.live_game/live_setup.MARKER).is_file()
@@ -651,10 +756,20 @@ class Panel:
         path=str(self.live_game)
         for i in range(0,min(len(path),104),52):
             t(18,295+20*(i//52),path[i:i+52],DIM,11)
-        self.button(18,340,141,"Choose folder",self.choose_game_folder)
+        self.button(18,333,141,"Choose folder",self.choose_game_folder)
         label="Disable Live Terrain" if active else "Enable Live Terrain"
-        self.button(18,392,180,label,lambda:self.configure_live(not active),GOLD)
-        self.button(18,488,86,"Back",self.live_setup_view)
+        if self.loader_check is None:
+            self.button(18,370,180,label,lambda:self.configure_live(not active),GOLD)
+        if active:
+            auto="Auto-update on" if loader_update.automatic() else "Auto-update off"
+            self.button(18,409,163,auto,self.toggle_loader_updates)
+            if self.loader_check is None:
+                self.button(194,409,170,"Check & install",self.check_loader)
+            status="Checking for compatible loader…" if self.loader_check else loader_update.status()
+            if not status and loader_update.automatic():
+                status="Checks run while Dirt Town is closed."
+            t(18,458,status,DIM,11)
+        self.button(18,500,86,"Back",self.live_setup_view)
 
     def reset(self):
         self.disabled.clear()
@@ -671,7 +786,8 @@ def run_panel(game_pid=None):
     if not claim("panel"):
         return
     window=tk.Tk()
-    Panel(window)
+    panel=Panel(window)
+    window.after(0,panel.check_app_updates)
     if game_pid is not None:
         game=kernel.OpenProcess(0x100000, False, game_pid)
         def check_game():
