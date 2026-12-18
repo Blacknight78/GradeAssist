@@ -1,6 +1,6 @@
 """Numerical cut and fill estimates over a pad or road footprint."""
 from dataclasses import dataclass
-from math import ceil, dist
+from math import ceil, dist, isclose
 
 from pad import cross
 from survey import measure
@@ -13,6 +13,7 @@ class Earthwork:
     area: float
     covered: float
     readings: int
+    balanced_height: float | None = None
 
 
 def estimate(ground, samples, area):
@@ -20,17 +21,23 @@ def estimate(ground, samples, area):
 
 
 def accumulate(samples, area):
-    cut = fill = covered = 0.
+    cut = fill = covered = elevation_volume = 0.
     readings = 0
+    missing = False
     for target,weight,height in samples:
         if height is None:
+            missing = True
             continue
         covered += weight
+        elevation_volume += height * weight
         readings += 1
         difference = height - target
         cut += max(0., difference) * weight
         fill += max(0., -difference) * weight
-    return Earthwork(cut, fill, area, min(covered, area), readings)
+    balanced_height = None
+    if covered > 0 and not missing and isclose(covered,area):
+        balanced_height = elevation_volume / covered
+    return Earthwork(cut, fill, area, min(covered, area), readings, balanced_height)
 
 
 def road_earthwork(ground, a, b, width):

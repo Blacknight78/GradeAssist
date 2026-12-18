@@ -6,6 +6,8 @@ import math, os, re, struct, time
 HOME = Path(os.environ.get("APPDATA", ".")) / "Dirt Town"
 LOG = HOME / "dirttown.log"
 EVENT = re.compile(r"tick \d+ stick (\d+) (planted |pulled |height mode |leaves height mode |)at \(([-.\d]+), ([-.\d]+)\), mark ([-.\d]+) m,(?: [+-]?\d+ steps,)? area (\d+)")
+MOD_LOADED = re.compile(r"^mod: loaded '([^']+)' (\d+) from ")
+BELT = re.compile(r"tick \d+ belt (.+)")
 HEADER = struct.Struct("<BII")
 POINT = struct.Struct("<4fiI")
 DOZER_PREFIX = "mod gradeassist_cat_d8: print: Grade Assist D8 | Live ground"
@@ -89,6 +91,7 @@ class Survey:
         self.dozer_seen = 0
         self.vehicles = {}
         self.active_vehicle = None
+        self.grade_stick_in_hand = False
 
     @property
     def tracked_vehicle(self):
@@ -164,6 +167,11 @@ class Survey:
                     self.status="Watching for placements"
             return True
         if self.site:
+            belt = BELT.fullmatch(line)
+            if belt:
+                was_held = self.grade_stick_in_hand
+                self.grade_stick_in_hand = belt[1] == "sticks"
+                return was_held != self.grade_stick_in_hand
             if " | Instance " in line and "Grade Assist v1" in line:
                 reading=VEHICLE.fullmatch(line)
                 return self.update_vehicle(reading) if reading else False
@@ -259,6 +267,7 @@ class Watch:
         self.offset=0
         self.branch=""
         self.closed=False
+        self.mod_versions={}
 
     def poll(self):
         changed=False
@@ -276,6 +285,10 @@ class Watch:
                     break
                 self.offset+=len(raw)
                 line=raw.decode("utf8","replace").strip()
+                loaded=MOD_LOADED.match(line)
+                if loaded:
+                    self.mod_versions[loaded[1]]=int(loaded[2])
+                    changed=True
                 if line.startswith("exit: code"):
                     self.closed=True
                     changed=True

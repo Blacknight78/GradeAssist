@@ -24,6 +24,17 @@ class Tests(unittest.TestCase):
         s.feed("tick 5 2 stick(s) cleared, area 0")
         self.assertFalse(s.rows())
 
+    def test_grade_stick_tool_follows_game_belt(self):
+        state=Survey()
+        state.feed("site 'Flower Hill' loaded in 12 ms")
+        self.assertTrue(state.feed("tick 1117995 belt sticks"))
+        self.assertTrue(state.grade_stick_in_hand)
+        self.assertTrue(state.feed("tick 1118263 belt none"))
+        self.assertFalse(state.grade_stick_in_hand)
+        state.feed("tick 1118300 belt sticks")
+        state.feed("site 'Another test site' loaded in 12 ms")
+        self.assertFalse(state.grade_stick_in_hand)
+
     def test_tail(self):
         with tempfile.TemporaryDirectory() as folder:
             p=Path(folder)/"log"
@@ -50,6 +61,21 @@ class Tests(unittest.TestCase):
                 s.feed(line)
         self.assertAlmostEqual(s.rows()[-1][-1],13.77,places=2)
         self.assertAlmostEqual(s.groups[1][1][2][2],-40)
+
+    def test_loaded_mod_version_follows_current_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"log"
+            path.write_text(
+                "mod: loaded 'gradeassist_crawler' 8 from workshop-mods/1234567890\n"
+                "mod: refused 'gradeassist_crawler' 6 from mods/gradeassist_crawler\n"
+                "site 'Flower Hill' loaded in 12 ms\n"
+            )
+            watch=Watch(path)
+            self.assertTrue(watch.poll())
+            self.assertEqual(watch.mod_versions,{"gradeassist_crawler":8})
+            path.write_text("site 'start' loaded in 12 ms\n")
+            self.assertTrue(watch.poll())
+            self.assertEqual(watch.mod_versions,{})
 
     def test_only_recent_live_dozer_readings_are_used(self):
         prefix="mod gradeassist_cat_d8: print: Grade Assist D8 | Live ground"

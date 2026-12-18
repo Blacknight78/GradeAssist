@@ -5,7 +5,7 @@ import re
 from loader_update import fetch
 
 
-VERSION="0.7-preview.3"
+VERSION="0.7-preview.4"
 REPOSITORY="Blacknight78/GradeAssist"
 RELEASES=f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
 PAGE=f"https://github.com/{REPOSITORY}/releases/tag/"

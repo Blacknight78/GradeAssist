@@ -93,13 +93,22 @@ def game_running(executable):
     return False
 
 
+def bridge_assets():
+    return {f"{BRIDGE}/{name}":(ASSETS/"live_bridge/plugin"/name).read_bytes()
+            for name in ("mod.toml","grade_assist_live.dll")}
+
+
+def bridge_update_available(game):
+    try:
+        return (game/MARKER).is_file() and any(
+            read_optional(game/path)!=new for path,new in bridge_assets().items())
+    except OSError:
+        return False
+
+
 def assets():
     with ZipFile(ASSETS/"live_test/DirtTownModLoader_4.0.1.zip") as archive:
-        return {
-            "version.dll":archive.read("version.dll"),
-            f"{BRIDGE}/mod.toml":(ASSETS/"live_bridge/plugin/mod.toml").read_bytes(),
-            f"{BRIDGE}/grade_assist_live.dll":(ASSETS/"live_bridge/plugin/grade_assist_live.dll").read_bytes(),
-        }
+        return {"version.dll":archive.read("version.dll"),**bridge_assets()}
 
 
 def encoded(data):
@@ -162,6 +171,19 @@ def configure(game,enable):
         if file_digest(file)!=PUBLIC_BUILD:
             raise SetupError("Live Terrain currently supports public Steam build 27366926.")
     if marker is not None:
+        files=json.loads(marker)
+        changes=[]
+        for path,new in bridge_assets().items():
+            current=read_optional(game/path)
+            if current==new:
+                continue
+            record=files.get(path)
+            if not record or current is None or sha256(current).hexdigest()!=record["installed"]:
+                raise SetupError(f"{Path(path).name} changed outside Grade Assist. Review it before updating.")
+            record["installed"]=sha256(new).hexdigest()
+            changes.append((path,current,new))
+        if changes:
+            transact(game,[*changes,(MARKER,marker,json.dumps(files).encode())])
         return
     changes=[]
     for path,new in assets().items():

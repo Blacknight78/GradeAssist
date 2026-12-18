@@ -43,3 +43,17 @@ class LiveSetupTests(unittest.TestCase):
         self.running.return_value=True
         with self.assertRaisesRegex(setup.SetupError,"Close this copy"):
             setup.configure(self.game,True)
+
+    def test_update_bridge_preserves_loader_and_uninstall(self):
+        setup.configure(self.game,True)
+        loader=self.game/"version.dll"
+        original_loader=loader.read_bytes()
+        newer={path:data+b"\n" for path,data in setup.bridge_assets().items()}
+        with patch.object(setup,"bridge_assets",return_value=newer):
+            self.assertTrue(setup.bridge_update_available(self.game))
+            setup.configure(self.game,True)
+            self.assertFalse(setup.bridge_update_available(self.game))
+        self.assertEqual(loader.read_bytes(),original_loader)
+        setup.configure(self.game,False)
+        self.assertFalse(setup.plugin_path(self.game).exists())
+        self.assertFalse(loader.exists())

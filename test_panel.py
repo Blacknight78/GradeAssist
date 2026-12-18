@@ -173,13 +173,18 @@ class PanelTests(unittest.TestCase):
         p=self.p
         size=max(p.text_sizes)
         with tempfile.TemporaryDirectory() as folder,patch("panel.DISPLAY_SETTINGS",Path(folder)/"display.json"):
-            p.press(SimpleNamespace(x=280,y=20))
+            self.assertTrue(p.c.find_withtag("settings_gear"))
+            p.press(SimpleNamespace(x=306,y=20))
             self.assertTrue(p.display_open)
-            p.press(SimpleNamespace(x=93,y=111+36*p.text_sizes.index(size)))
-            self.assertFalse(p.display_open)
+            self.assertTrue(any(p.c.itemcget(item,"text")=="Settings"
+                                for item in p.c.find_all() if p.c.type(item)=="text"))
+            p.press(SimpleNamespace(x=52+76*p.text_sizes.index(size),y=153))
+            self.assertTrue(p.display_open)
             self.assertEqual(p.text_size,size)
             self.assertEqual(int(p.c["width"]),round(W*size/100))
             self.assertEqual(int(p.c["height"]),round(H*size/100))
+            p.press(SimpleNamespace(x=p.pixels(62),y=p.pixels(513)))
+            self.assertFalse(p.display_open)
             p.press(SimpleNamespace(x=p.pixels(265),y=p.pixels(59)))
             self.assertTrue(p.terrain.active)
             with patch.object(p.terrain,"inspect") as inspect:
@@ -188,3 +193,29 @@ class PanelTests(unittest.TestCase):
             reopened=Panel(p.root)
             self.addCleanup(reopened.terrain.worker.shutdown)
             self.assertEqual(reopened.text_size,size)
+
+    def test_hover_help_survives_redraw_and_can_be_disabled(self):
+        p=self.p
+        with tempfile.TemporaryDirectory() as folder,patch("panel.DISPLAY_SETTINGS",Path(folder)/"display.json"):
+            p.set_text_size(max(p.text_sizes))
+            p.hover(SimpleNamespace(x=p.pixels(170),y=p.pixels(345)))
+            self.assertIn("Target elevation",p.tips.message)
+            self.assertFalse(p.c.find_withtag("tooltip"))
+            done=tk.BooleanVar(master=p.root,value=False)
+            with patch.object(p.watch,"poll",return_value=False):
+                p.root.after(720,done.set,True)
+                p.root.wait_variable(done)
+            self.assertTrue(p.c.find_withtag("tooltip"))
+            p.draw()
+            self.assertTrue(p.c.find_withtag("tooltip"))
+            p.tips.clear()
+            self.assertFalse(p.c.find_withtag("tooltip"))
+            p.display()
+            p.press(SimpleNamespace(x=p.pixels(100),y=p.pixels(373)))
+            self.assertFalse(p.tips.enabled)
+            p.hover(SimpleNamespace(x=p.pixels(306),y=p.pixels(20)))
+            self.assertIsNone(p.tips.timer)
+            reopened=Panel(p.root)
+            self.addCleanup(reopened.terrain.worker.shutdown)
+            self.assertFalse(reopened.tips.enabled)
+            self.assertEqual(reopened.text_size,p.text_size)

@@ -12,6 +12,7 @@ from zipfile import BadZipFile
 from survey import Survey, Watch, HOME, measure
 from terrain_view import TerrainView, DOZER_COLOR, TOP, BOTTOM
 from topography import Topography
+from tooltips import CanvasTooltips
 from auto_start import PANEL_TITLE
 import live_setup
 import loader_update
@@ -111,11 +112,14 @@ class Panel:
                               W*size/100<=root.winfo_screenwidth()-20 and
                               H*size/100<=root.winfo_screenheight()-20) or (100,)
         try:
-            preferred=json.loads(DISPLAY_SETTINGS.read_text(encoding="utf-8"))["text_size"]
+            display_settings=json.loads(DISPLAY_SETTINGS.read_text(encoding="utf-8"))
+            preferred=display_settings.get("text_size",DEFAULT_TEXT_SIZE)
             if preferred not in TEXT_SIZES:
                 preferred=DEFAULT_TEXT_SIZE
-        except (OSError,ValueError,TypeError,KeyError):
+            tooltips=display_settings.get("tooltips",True) is not False
+        except (OSError,ValueError,TypeError,AttributeError):
             preferred=DEFAULT_TEXT_SIZE
+            tooltips=True
         self.text_size=max(size for size in self.text_sizes if size<=preferred)
         self.display_open=False
         self.display_error=False
@@ -134,6 +138,7 @@ class Panel:
         self.place(left,75,self.pixels(H))
         self.c=tk.Canvas(root,width=W,height=H,bg=BG,highlightthickness=0)
         self.c.pack()
+        self.tips=CanvasTooltips(self.c,self.pixels,enabled=tooltips)
         self.watch=Watch()
         self.terrain=TerrainView(self)
         self.preview=None
@@ -152,6 +157,7 @@ class Panel:
         self.c.bind("<ButtonRelease-1>",lambda e:setattr(self,"drag",None))
         self.c.bind("<MouseWheel>",self.wheel)
         self.c.bind("<Motion>",self.hover)
+        self.c.bind("<Leave>",self.tips.clear)
         root.bind("<Escape>",lambda e: root.destroy())
         self.poll(True)
 
@@ -170,9 +176,17 @@ class Panel:
     @property
     def vehicle_label(self):
         key,position=self.state.tracked_vehicle
+        if key and key[0]=="gradeassist_crawler":
+            return "Crawler"
         if position is not None and (key is None or key[0]=="gradeassist_cat_d8"):
             return "D8"
         return "vehicle"
+
+    @property
+    def vehicle_readout(self):
+        key,_=self.state.tracked_vehicle
+        version=self.watch.mod_versions.get(key[0]) if key else None
+        return f"{self.vehicle_label} v{version}" if version is not None else self.vehicle_label
 
     def poll(self,first=False):
         old=self.watch.identity
@@ -414,19 +428,29 @@ class Panel:
 
     def set_text_size(self,size):
         self.text_size=size
+        self.tips.clear()
+        self.save_display_settings()
+        self.place(self.root.winfo_x(),self.root.winfo_y(),self.pixels(H))
+        self.draw()
+
+    def toggle_tooltips(self):
+        self.tips.enabled=not self.tips.enabled
+        self.tips.clear()
+        self.save_display_settings()
+        self.draw()
+
+    def save_display_settings(self):
         try:
             path=DISPLAY_SETTINGS.with_suffix(".tmp")
-            path.write_text(json.dumps({"text_size":size}),encoding="utf-8")
+            path.write_text(json.dumps({"text_size":self.text_size,"tooltips":self.tips.enabled}),encoding="utf-8")
             path.replace(DISPLAY_SETTINGS)
         except OSError:
             self.display_error=True
         else:
             self.display_error=False
-            self.display_open=False
-        self.place(self.root.winfo_x(),self.root.winfo_y(),self.pixels(H))
-        self.draw()
 
     def press(self,e):
+        self.tips.clear()
         x,y=e.x*100/self.text_size,e.y*100/self.text_size
         for left,top,right,bottom,fn in reversed(self.hot):
             if left<=x<=right and top<=y<=bottom:
@@ -462,8 +486,10 @@ class Panel:
                 self.terrain.inspect_pad(x,y)
             elif TOP<=y<=BOTTOM+15:
                 self.terrain.inspect(x)
+        self.tips.motion(e.x,e.y)
 
     def wheel(self,e):
+        self.tips.clear()
         if self.display_open or self.fold:
             return
         if self.terrain.active:
@@ -474,12 +500,14 @@ class Panel:
             self.scale=max(.002,min(180.,self.scale*(1.22 if e.delta>0 else 1/1.22)))
             self.draw()
 
-    def text(self,x,y,label,color=WHITE,size=13,anchor="w",bold=False):
-        self.c.create_text(x,y,text=label,fill=color,anchor=anchor,
-                           font=("Segoe UI",-self.pixels(size),"bold" if bold else "normal"))
+    def text(self,x,y,label,color=WHITE,size=13,anchor="w",bold=False,*,tip=None):
+        item=self.c.create_text(x,y,text=label,fill=color,anchor=anchor,
+                                font=("Segoe UI",-self.pixels(size),"bold" if bold else "normal"))
+        self.tips.add(item,tip)
 
-    def button(self,x,y,w,label,fn,color=WHITE):
-        self.c.create_rectangle(x,y,x+w,y+26,fill="#253947",outline="")
+    def button(self,x,y,w,label,fn,color=WHITE,*,tip=None):
+        item=self.c.create_rectangle(x,y,x+w,y+26,fill="#253947",outline="")
+        self.tips.add(item,tip)
         self.text(x+w/2,y+13,label,color,12,"center",True)
         self.hot.append((x,y,x+w,y+26,fn))
 
@@ -487,9 +515,11 @@ class Panel:
         x,y=position
         left,top,right,bottom=DOZER_INSET
         if left<=x<=right and top<=y<=bottom:
-            self.c.create_polygon(x,y-7,x+7,y,x,y+7,x-7,y,fill=DOZER_COLOR,outline=BG,
-                                  width=2,tags=("stick_dozer",))
-            self.text(192,98,f"◆  Live {self.vehicle_label}",DOZER_COLOR,12,"center",True)
+            self.tips.add(self.c.create_polygon(x,y-7,x+7,y,x,y+7,x-7,y,fill=DOZER_COLOR,outline=BG,
+                                                width=2,tags=("stick_dozer",)),
+                          "Live ground-sensor position of the tracked vehicle.")
+            self.text(192,98,f"◆  Live {self.vehicle_readout}",DOZER_COLOR,12,"center",True,
+                      tip="Tracked vehicle and the version Dirt Town loaded.")
             return
         center=(W/2,205)
         _,_,edge_x,edge_y=clip(center,position,DOZER_INSET)
@@ -498,7 +528,8 @@ class Panel:
         base_x,base_y=edge_x-13*dx,edge_y-13*dy
         self.c.create_polygon(edge_x,edge_y,base_x+6*dy,base_y-6*dx,base_x-6*dy,base_y+6*dx,
                               fill=DOZER_COLOR,outline=BG,width=2,tags=("stick_dozer_edge",))
-        self.text(192,98,f"{self.vehicle_label.capitalize()} off view",DOZER_COLOR,12,"center",True)
+        self.text(192,98,f"{self.vehicle_label.capitalize()} off view",DOZER_COLOR,12,"center",True,
+                  tip="The vehicle is beyond the map edge. The diamond points toward it.")
 
     def draw_mesh(self,terrain,center,scale):
         yaw_sin,yaw_cos=math.sin(self.yaw),math.cos(self.yaw)
@@ -515,7 +546,8 @@ class Panel:
 
     def scene(self,links):
         c=self.c
-        c.create_rectangle(*MAP,fill="#142731",outline="")
+        self.tips.add(c.create_rectangle(*MAP,fill="#142731",outline=""),
+                      "Drag to rotate. Scroll to zoom. Click a numbered stake to center it.")
         dozer=self.dozer
         tracking=self.follow_dozer and dozer is not None
         if tracking:
@@ -524,9 +556,11 @@ class Panel:
             stakes=[self.selected]+[key for key,_ in links]
         follow_label="Following" if self.follow_dozer else "Follow"
         self.button(246,87,98,f"{follow_label} {self.vehicle_label}",
-                    self.toggle_follow,DOZER_COLOR if self.follow_dozer else WHITE)
+                    self.toggle_follow,DOZER_COLOR if self.follow_dozer else WHITE,
+                    tip="Keep the vehicle and its nearest enabled stakes in view as it moves.")
         if self.follow_dozer and dozer is None:
-            self.text(192,98,"Waiting for vehicle",DIM,11,"center")
+            self.text(192,98,"Waiting for vehicle",DIM,11,"center",
+                      tip="The map will follow when a compatible vehicle sends a fresh position.")
         if not self.points and not tracking:
             self.text(W/2,179,"No known sticks in this group",WHITE,16,"center",True)
             self.text(W/2,209,"Choose another group or place a stick.",DIM,13,"center")
@@ -611,24 +645,29 @@ class Panel:
                         and all(abs(x+dx-u)>40 or abs(y-v)>24 for u,v in boxes)),x)
             boxes.append((label,y))
             c.create_line(x,y,x,y-10,label,y-22,fill=color,width=2)
-            c.create_rectangle(label-19,y-38,label+19,y-17,fill=BG,outline=color,width=2)
+            self.tips.add(c.create_rectangle(label-19,y-38,label+19,y-17,fill=BG,outline=color,width=2),
+                          "Center the map on this stake. Its color matches the connection below.")
             self.text(label,y-28,str(j),color,13,"center",True)
             self.hot.append((label-19,y-38,label+19,y-17,lambda k=j:self.aim(k)))
         if dozer is not None:
             self.draw_dozer(screen(dozer))
-        self.text(17,305,f"Grid {step:g} m",DIM,11)
+        self.text(17,305,f"Grid {step:g} m",DIM,11,tip="Horizontal distance between adjacent grid lines.")
         self.button(105,292,83,"Contours",lambda:self.toggle_topography("contours"),
-                    GOLD if self.terrain_layer=="contours" else WHITE)
+                    GOLD if self.terrain_layer=="contours" else WHITE,
+                    tip="Show lines that connect points of equal ground elevation.")
         self.button(194,292,83,"3D mesh",lambda:self.toggle_topography("mesh"),
-                    GOLD if self.terrain_layer=="mesh" else WHITE)
-        self.button(349,87,42,"Fit",lambda:self.aim(self.selected,True))
+                    GOLD if self.terrain_layer=="mesh" else WHITE,
+                    tip="Show the terrain surface in 3D using the available elevation samples.")
+        self.button(349,87,42,"Fit",lambda:self.aim(self.selected,True),
+                    tip="Zoom to fit the selected stake and nearby connections.")
         if tracking:
-            self.text(17,98,"Nearest stakes",WHITE,12,"w",True)
+            self.text(17,98,"Nearest stakes",WHITE,12,"w",True,tip="Shows the closest enabled stakes to the tracked vehicle.")
             px,pz,_=dozer
         else:
-            self.text(17,98,f"Target  #{self.target}",WHITE,12,"w",True)
+            self.text(17,98,f"Target  #{self.target}",WHITE,12,"w",True,tip="Stake the map is centered on.")
             px,pz,_=self.points[self.target]
-        self.text(W-17,305,f"X {px:.2f}   Z {pz:.2f}",DIM,11,"e")
+        self.text(W-17,305,f"X {px:.2f}   Z {pz:.2f}",DIM,11,"e",
+                  tip="Horizontal game-world coordinates in metres for the centered stake or followed vehicle.")
 
     def fold_panel(self):
         self.fold=not self.fold
@@ -637,10 +676,12 @@ class Panel:
         self.draw()
 
     def draw(self):
+        self.tips.items.clear()
         self.c.config(width=self.pixels(W),height=self.pixels(40 if self.fold else H))
         self.draw_contents()
         factor=self.text_size/100
         self.c.scale("all",0,0,factor,factor)
+        self.tips.refresh()
 
     def draw_contents(self):
         c=self.c
@@ -653,12 +694,17 @@ class Panel:
         if self.watch.closed and not self.preview:
             status="LAST SESSION"
         if self.app_release:
-            self.button(124,7,103,"Update available",self.show_app_updates,GOLD)
+            self.button(124,7,103,"Update available",self.show_app_updates,GOLD,tip="View the available companion update.")
         else:
-            t(124,20,status,GOLD,11,bold=True)
-        self.button(234,7,93,f"Text {self.text_size}%",self.display)
-        self.button(334,7,30,"+" if self.fold else "−",self.fold_panel)
-        self.button(369,7,30,"×",self.root.destroy)
+            t(124,20,status,GOLD,11,bold=True,tip="Dirt Town branch and build number, or the current connection status.")
+        self.tips.add(c.create_rectangle(285,7,327,33,fill="#314957" if self.display_open else "#253947",outline=""),
+                      "Settings for text size, tooltips, Live Terrain and updates.")
+        c.create_text(306,20,text="⚙",fill=GOLD if self.display_open else WHITE,
+                      font=("Segoe UI Symbol",-self.pixels(21)),tags=("settings_gear",))
+        self.hot.append((285,7,327,33,self.display))
+        self.button(334,7,30,"+" if self.fold else "−",self.fold_panel,
+                    tip="Expand Grade Assist." if self.fold else "Collapse Grade Assist to its title bar.")
+        self.button(369,7,30,"×",self.root.destroy,tip="Close the companion. Press F6 in Dirt Town to reopen it.")
         if self.fold:
             return
         if self.display_open:
@@ -668,26 +714,37 @@ class Panel:
             if self.live_setup_open:
                 self.draw_live_setup()
                 return
-            t(18,73,"Text size",WHITE,19,bold=True)
+            t(18,73,"Settings",WHITE,19,bold=True)
+            t(18,118,"Text size",DIM,14,bold=True)
             for i,size in enumerate(self.text_sizes):
-                label=f"{size}%"+("   (current)" if size==self.text_size else "")
-                self.button(18,98+36*i,150,label,lambda value=size:self.set_text_size(value),
-                            GOLD if size==self.text_size else WHITE)
-            y=106+36*len(self.text_sizes)
+                self.button(18+76*i,140,68,f"{size}%",lambda value=size:self.set_text_size(value),
+                            GOLD if size==self.text_size else WHITE,
+                            tip=f"Scale the panel and its tooltip text to {size}%.")
             if self.display_error:
-                t(18,y,"Size applied. Could not save the setting.",GOLD)
-                y+=28
-            self.button(18,y,86,"Back",self.display)
-            self.button(120,y,169,"Live Terrain Setup",self.live_setup_view,GOLD)
-            self.button(18,y+40,169,"App Updates",self.show_app_updates)
+                t(18,185,"Could not save your display settings.",GOLD)
+            c.create_line(18,208,390,208,fill="#304651")
+            self.button(18,226,169,"Live Terrain Setup",self.live_setup_view,
+                        tip="Manage the optional bridge that reads terrain from the running game.")
+            self.button(18,269,169,"App Updates",self.show_app_updates,GOLD if self.app_release else WHITE,
+                        tip="Check for a newer Grade Assist companion build.")
+            crawler_version=self.watch.mod_versions.get("gradeassist_crawler")
+            if crawler_version is not None and not self.watch.closed:
+                t(18,326,f"Loaded dozer  •  Crawler v{crawler_version}",DIM,14,bold=True,
+                  tip="Version of the crawler package recorded in the current game log.")
+            self.button(18,360,169,"Tooltips on" if self.tips.enabled else "Tooltips off",
+                        self.toggle_tooltips,GOLD if self.tips.enabled else WHITE,
+                        tip="Show or hide hover help throughout Grade Assist. This choice is saved.")
+            self.button(18,500,86,"Done",self.display,tip="Return to the grade view.")
             return
         s=self.state
         mode=s.groups[s.area][0]
-        t(13,59,f"{(s.site or 'Waiting for site')[:15]}   /   {mode} {s.area}",DIM,13)
+        t(13,59,f"{(s.site or 'Waiting for site')[:15]}   /   {mode} {s.area}",DIM,13,
+          tip="Current Dirt Town site and grade-stick group. The number is the group's index.")
         view_label="Pad map" if self.terrain.is_pad else "Terrain profile"
-        self.button(208,46,115,"Stick view" if self.terrain.active else view_label,self.terrain.switch,GOLD)
-        self.button(330,46,32,"‹",lambda:self.group(-1))
-        self.button(367,46,32,"›",lambda:self.group(1))
+        self.button(208,46,115,"Stick view" if self.terrain.active else view_label,self.terrain.switch,GOLD,
+                    tip="Switch between the stake map and the pad or road terrain view.")
+        self.button(330,46,32,"‹",lambda:self.group(-1),tip="Show the previous grade-stick group.")
+        self.button(367,46,32,"›",lambda:self.group(1),tip="Show the next grade-stick group.")
         if self.terrain.active:
             self.terrain.draw()
             return
@@ -696,48 +753,55 @@ class Panel:
         if self.points:
             k=self.selected
             p=self.points[k]
-            t(13,345,f"#{k}   Selected",WHITE,15,bold=True)
-            t(150,345,f"Height  {p[2]:.2f} m",DIM)
-            self.button(326,332,73,"Off" if self.excluded(k) else "On",lambda:self.toggle(k),GOLD if self.excluded(k) else WHITE)
+            t(13,345,f"#{k}   Selected",WHITE,15,bold=True,tip="Selected stake number. Connections are measured from this stake.")
+            t(150,345,f"Height  {p[2]:.2f} m",DIM,tip="Target elevation at the stake's height mark.")
+            self.button(326,332,73,"Off" if self.excluded(k) else "On",lambda:self.toggle(k),
+                        GOLD if self.excluded(k) else WHITE,tip="Include or exclude this stake in Grade Assist.")
             for i,(j,color) in enumerate(links):
                 y=382+40*i
                 disabled=self.excluded(j)
                 if disabled:
                     color=OFF
-                t(13,y,f"→ {j}",color,15,bold=True)
+                t(13,y,f"→ {j}",color,15,bold=True,tip="Connected stake number. Its color matches the marker on the map.")
                 run,rise,grade=measure(p,self.points[j])
                 if disabled or self.excluded(k):
-                    t(72,y,"Excluded",DIM)
+                    t(72,y,"Excluded",DIM,tip="A stake in this connection is switched off in Grade Assist.")
                 else:
-                    t(67,y,f"{run:.2f} m",WHITE,14)
-                    t(210,y,"—" if grade is None else f"{grade:+.2f}%",color,14,"e",True)
+                    t(67,y,f"{run:.2f} m",WHITE,14,tip="Horizontal distance from the selected stake to this stake.")
+                    t(210,y,"—" if grade is None else f"{grade:+.2f}%",color,14,"e",True,
+                      tip="Target slope from the selected stake. Positive goes uphill, negative goes downhill.")
                 if not disabled:
-                    self.button(217,y-13,48,"Zoom",lambda n=j:self.aim(n),color)
-                    self.button(270,y-13,52,"Select",lambda n=j:self.select(n),color)
-                self.button(326,y-13,73,"Off" if disabled else "On",lambda n=j:self.toggle(n),DIM if disabled else WHITE)
+                    self.button(217,y-13,48,"Zoom",lambda n=j:self.aim(n),color,tip="Center the map on this stake.")
+                    self.button(270,y-13,52,"Select",lambda n=j:self.select(n),color,tip="Use this stake as the origin for the connection list.")
+                self.button(326,y-13,73,"Off" if disabled else "On",lambda n=j:self.toggle(n),DIM if disabled else WHITE,
+                            tip="Include or exclude this stake in Grade Assist.")
             if not links:
                 t(13,383,"No known neighbours",DIM)
-        t(13,458,"Partial group" if s.area in s.partial else "Placement order",DIM,12)
+        t(13,458,"Partial group" if s.area in s.partial else "Placement order",DIM,12,
+          tip="Only some of the group's stakes are known." if s.area in s.partial else
+              "Road connections follow the order in which the stakes were placed.")
         t(396,458,"Drag to orbit   •   Auto zoom" if self.follow_dozer else
           "Drag to orbit   •   Wheel to zoom",DIM,12,"e")
         c.create_line(12,476,W-12,476,fill="#304651")
         if self.last_game and not self.preview:
-            self.button(12,488,151,f"Game stick  #{self.last_game[1]}",self.back)
+            self.button(12,488,151,f"Game stick  #{self.last_game[1]}",self.back,
+                        tip="Return to the last stake selected in Dirt Town.")
         else:
             t(12,501,"Use height mode to focus",GOLD,12)
-        self.button(173,488,108,"Reset filters",self.reset)
-        self.button(287,488,111,"Next stick",lambda:self.cycle(1))
+        self.button(173,488,108,"Reset filters",self.reset,tip="Re-enable excluded stakes in the companion.")
+        self.button(287,488,111,"Next stick",lambda:self.cycle(1),tip="Select the next stake in placement order.")
         t(13,530,"Panel only   •   Grades run from white to colour",DIM,12)
 
     def draw_app_updates(self):
         self.text(18,73,"App Updates",WHITE,19,bold=True)
-        self.text(18,114,f"Installed {app_update.VERSION}",DIM,13)
+        self.text(18,114,f"Installed {app_update.VERSION}",DIM,13,tip="Version of the Grade Assist companion you are running.")
         self.text(18,146,self.app_update_status or "Check for a newer Windows build.",DIM,13)
         if self.app_check is None:
-            self.button(18,176,145,"Check now",self.check_app_updates)
+            self.button(18,176,145,"Check now",self.check_app_updates,tip="Look for a newer Grade Assist release on GitHub.")
         if self.app_release:
-            self.button(183,176,173,"Open GitHub release",self.open_app_release,GOLD)
-        self.button(18,500,86,"Back",self.close_app_updates)
+            self.button(183,176,173,"Open GitHub release",self.open_app_release,GOLD,
+                        tip="Open the release page to view the changes and download the build.")
+        self.button(18,500,86,"Back",self.close_app_updates,tip="Return to settings.")
 
     def close_app_updates(self):
         self.app_updates_open=False
@@ -747,7 +811,8 @@ class Panel:
         t=self.text
         active=(self.live_game/live_setup.MARKER).is_file()
         t(18,73,"Live Terrain",WHITE,19,bold=True)
-        t(18,113,"Refresh road and pad totals every 3 seconds.",DIM,13)
+        t(18,113,"Refresh road and pad totals every 3 seconds.",DIM,13,
+          tip="Live scans update from the running game when a supported sampler is active.")
         t(18,138,"Requires the updated Grade Assist crawler dozer.",DIM,13)
         t(18,170,"This installs the optional game-side bridge and",DIM,13)
         t(18,192,"enables Extended Luau for the game’s scripts.",DIM,13)
@@ -756,20 +821,27 @@ class Panel:
         path=str(self.live_game)
         for i in range(0,min(len(path),104),52):
             t(18,295+20*(i//52),path[i:i+52],DIM,11)
-        self.button(18,333,141,"Choose folder",self.choose_game_folder)
+        self.button(18,333,141,"Choose folder",self.choose_game_folder,
+                    tip="Select the folder containing dirttown.exe.")
         label="Disable Live Terrain" if active else "Enable Live Terrain"
         if self.loader_check is None:
-            self.button(18,370,180,label,lambda:self.configure_live(not active),GOLD)
+            self.button(18,370,180,label,lambda:self.configure_live(not active),GOLD,
+                        tip="Install or remove the app-managed Live Terrain components while Dirt Town is closed.")
+            if active and live_setup.bridge_update_available(self.live_game):
+                self.button(207,370,164,"Update bridge",lambda:self.configure_live(True),GOLD,
+                            tip="Install the bridge bundled with this version of Grade Assist.")
         if active:
             auto="Auto-update on" if loader_update.automatic() else "Auto-update off"
-            self.button(18,409,163,auto,self.toggle_loader_updates)
+            self.button(18,409,163,auto,self.toggle_loader_updates,
+                        tip="Choose whether compatible loader updates install automatically while Dirt Town is closed.")
             if self.loader_check is None:
-                self.button(194,409,170,"Check & install",self.check_loader)
+                self.button(194,409,170,"Check & install",self.check_loader,
+                            tip="Look for and install a loader update compatible with this game build.")
             status="Checking for compatible loader…" if self.loader_check else loader_update.status()
             if not status and loader_update.automatic():
                 status="Checks run while Dirt Town is closed."
             t(18,458,status,DIM,11)
-        self.button(18,500,86,"Back",self.live_setup_view)
+        self.button(18,500,86,"Back",self.live_setup_view,tip="Return to settings.")
 
     def reset(self):
         self.disabled.clear()

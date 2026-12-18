@@ -6,9 +6,10 @@ import time
 import unittest
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from panel import Panel, tk
-from earthwork import Earthwork, road_earthwork
+from earthwork import Earthwork, accumulate, road_earthwork
 from live_profile import LiveEarthwork
 from pad import build_pad
 from survey import Survey,HOME
@@ -113,6 +114,111 @@ class ProfileTests(unittest.TestCase):
         self.p.draw()
         self.assertFalse(c.find_withtag("dozer"))
 
+    def test_road_player_follows_connected_pairs_in_both_directions(self):
+        panel,view,state=self.p,self.v,self.s
+        panel.preview=None
+        panel.watch.survey=state
+        panel.watch.closed=False
+        state.feed("site 'Road test' loaded in 1 ms")
+        state.feed("tick 1 belt sticks")
+        panel.points.update({1:(0,0,2),2:(10,0,3),3:(10,10,5),4:(20,10,6)})
+        view.sync()
+        view.pair=[1,2]
+        view.refresh()
+
+        def place(point):
+            with patch("terrain_view.read_player_position",return_value=point):
+                view.poll()
+            return panel.c.find_withtag("road_player")
+
+        self.assertTrue(place((9.9,.2)))
+        self.assertEqual(view.pair,[1,2])
+        place((10,2))
+        self.assertEqual(view.pair,[2,3])
+        self.assertTrue(place((10,-4)))
+        self.assertEqual(view.pair,[2,3])
+        place((8,0))
+        self.assertEqual(view.pair,[1,2])
+        view.swap()
+        place((10,3))
+        self.assertEqual(view.pair,[3,2])
+        panel.disabled.add((False,state.site,state.area,4))
+        place((14,10))
+        self.assertEqual(view.pair,[3,2])
+        view.toggle_auto_pair()
+        place((8,0))
+        self.assertEqual(view.pair,[3,2])
+        state.feed("tick 2 belt none")
+        self.assertFalse(place((8,0)))
+
+    def test_road_auto_pair_requires_an_occupied_vehicle(self):
+        panel,view,state=self.p,self.v,self.s
+        panel.preview=None
+        panel.watch.survey=state
+        panel.watch.closed=False
+        state.feed("site 'Road test' loaded in 1 ms")
+        panel.points.update({1:(0,0,2),2:(10,0,3),3:(20,0,5)})
+        view.sync()
+        view.pair=[1,2]
+        reading="mod gradeassist_crawler: print: Grade Assist v1 | Instance test | Occupied {} | Ground 4.00 m | X 15.00 m | Z 0.00 m"
+        state.feed(reading.format(0))
+        view.poll()
+        self.assertEqual(view.pair,[1,2])
+        state.feed(reading.format(1))
+        view.poll()
+        self.assertEqual(view.pair,[2,3])
+
+    def test_road_overview_picker_uses_chainage_and_keeps_single_pair(self):
+        panel,view=self.p,self.v
+        panel.points.update({1:(0,0,2),2:(10,0,3),3:(10,10,5),4:(30,10,6)})
+        view.pair=[1,2]
+        view.switch_overview()
+        self.assertEqual(view.overview_endpoints,(1,4))
+        self.assertEqual(view.route.stations,(0,10,20,40))
+        self.assertAlmostEqual(view.route.project((10,7))[0],17)
+        view.choose(0)
+        circle,=panel.c.find_withtag("overview_stake_2")
+        left,top,right,bottom=panel.c.coords(circle)
+        panel.press(SimpleNamespace(x=(left+right)/2,y=(top+bottom)/2))
+        self.assertEqual(view.overview_endpoints,(2,4))
+        self.assertEqual(view.route.stations,(0,10,30))
+        view.swap()
+        self.assertEqual(view.route.stations,(0,20,30))
+        view.full_road()
+        panel.disabled.add((True,panel.state.site,panel.state.area,2))
+        view.refresh()
+        self.assertEqual(view.route.connected,(False,False,True))
+        self.assertEqual(tuple(row[3] for row in view.route.samples(20)),(None,None,5.,6.))
+        panel.disabled.clear()
+        view.switch_overview()
+        self.assertEqual(view.pair,[1,2])
+
+    def test_road_overview_uses_live_heights_at_each_intermediate_stake(self):
+        panel,view,state=self.p,self.v,self.s
+        panel.preview=None
+        panel.watch.survey=state
+        panel.watch.closed=False
+        state.feed("site 'Road test' loaded in 1 ms")
+        panel.points.update({1:(0,0,2),2:(10,0,7),3:(10,10,3)})
+        view.switch_overview()
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        request,response=root/"request.txt",root/"response.txt"
+        with patch.object(view,"can_scan_live",return_value=True), patch("live_profile.AREA_REQUEST",request), patch("live_profile.AREA_RESPONSE",response):
+            view.poll()
+            token,*coords=request.read_text(encoding="ascii").split()
+            pairs=list(zip(map(float,coords[::2]),map(float,coords[1::2])))
+            self.assertIn((10.,0.),pairs)
+            self.assertNotIn((5.,5.),pairs)
+            response.write_text(f"{token} "+",".join(["4.5"]*len(pairs)),encoding="ascii")
+            view.poll()
+            rows,stamp=view.overview_profile()
+            self.assertIsNotNone(stamp)
+            self.assertIn((10.,4.5,7.),rows)
+            self.assertIn((20.,4.5,3.),rows)
+            view.choose(0)
+            view.pick(2)
+            self.assertEqual(view.overview_profile(),([],None))
+
     def test_pad_uses_stake_marks_snapshot_and_live_vehicle(self):
         state,panel,view=self.s,self.p,self.v
         panel.watch.survey=state
@@ -142,6 +248,8 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("Fill 0.50 m",labels)
         self.assertIn("Target slope 0.00%",labels)
         self.assertIn("Dump  •  8.0/16.0 m² sampled (50.0%)",labels)
+        self.assertIn("Level estimate needs full coverage",labels)
+        self.assertIsNone(view.volume.balanced_height)
         self.assertIn(f"Est. cut {view.volume.cut:.2f} m³",labels)
         self.assertIn(f"Est. fill {view.volume.fill:.2f} m³",labels)
         self.assertAlmostEqual(view.volume.cut,4.,delta=.2)
@@ -170,6 +278,12 @@ class ProfileTests(unittest.TestCase):
             self.assertAlmostEqual(pad.target(x,z),target)
         with self.assertRaisesRegex(ValueError,"around the edge"):
             build_pad(tuple(enumerate([(0,0,1),(4,4,1),(4,0,1),(0,4,1)])))
+
+    def test_balanced_height_weights_ground_by_area_independently_of_marks(self):
+        readings=[(35.,1.,30.),(25.,3.,34.)]
+        self.assertEqual(accumulate(readings,4.).balanced_height,33.)
+        balanced=accumulate(((33.,area,height) for _,area,height in readings),4.)
+        self.assertEqual(balanced.cut,balanced.fill)
 
     def test_road_samples_both_sides_of_the_slope(self):
         class Ground:
@@ -253,6 +367,7 @@ class ProfileTests(unittest.TestCase):
         self.assertAlmostEqual(v.volume.fill,14.,places=1)
         labels=[p.c.itemcget(i,"text") for i in p.c.find_all() if p.c.type(i)=="text"]
         self.assertIn("Save  •  44.0/44.0 m² sampled (100.0%)",labels)
+        self.assertIn("No-import level 31.71 m",labels)
 
     def test_valley(self):
         path=next(HOME.glob("*/saves/valley.save"),None)
